@@ -3,156 +3,454 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>圖片左右翻轉 & 下載</title>
+  <title>圖片加密 / 解密（x^3 mod 軸置換）</title>
   <style>
-    body { font-family: system-ui, -apple-system, "Noto Sans TC", sans-serif; margin: 24px; line-height: 1.4; }
-    .row { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
-    .card { border: 1px solid #ddd; border-radius: 12px; padding: 16px; max-width: 520px; }
+    body { font-family: system-ui, -apple-system, "Noto Sans TC", sans-serif; margin: 24px; line-height: 1.45; }
+    .row { display: flex; gap: 18px; flex-wrap: wrap; align-items: flex-start; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 16px; max-width: 720px; }
     canvas { max-width: 100%; border-radius: 8px; border: 1px solid #eee; }
     button, input[type="file"], select { font-size: 16px; }
     button { padding: 10px 14px; border-radius: 10px; border: 1px solid #ccc; background: #fff; cursor: pointer; }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
-    .controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+    .controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
     .hint { color: #666; font-size: 14px; margin-top: 8px; }
-    .name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: #444; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: #444; white-space: pre-wrap; }
+    .pill { display:inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid #ddd; font-size: 13px; color:#333; }
+    hr { border: none; border-top: 1px solid #eee; margin: 14px 0; }
   </style>
 </head>
 <body>
-  <h1>圖片左右翻轉（鏡像）並下載</h1>
+  <h1>圖片加密 / 解密（外擴 + 黑邊 + x³ mod 軸座標置換）</h1>
 
-  <div class="card">
-    <div class="controls">
-      <input id="fileInput" type="file" accept="image/*" />
-      <label>
-        下載格式：
-        <select id="format">
-          <option value="image/png" selected>PNG</option>
-          <option value="image/jpeg">JPG</option>
-          <option value="image/webp">WEBP</option>
-        </select>
-      </label>
-      <label id="qualityWrap" style="display:none;">
-        品質(0.1~1)：
-        <select id="quality">
-          <option value="0.9" selected>0.9</option>
-          <option value="0.8">0.8</option>
-          <option value="0.7">0.7</option>
-          <option value="0.6">0.6</option>
-        </select>
-      </label>
-      <button id="downloadBtn" disabled>下載翻轉後圖片</button>
-    </div>
-
-    <div class="hint">
-      上傳後會自動左右翻轉並顯示在下方。<br/>
-      <span class="name" id="fileName"></span>
-    </div>
-  </div>
-
-  <div class="row" style="margin-top: 18px;">
+  <div class="row">
     <div class="card">
-      <h2 style="margin-top:0;">翻轉後預覽</h2>
-      <canvas id="canvas"></canvas>
-      <div class="hint">提示：左右翻轉就是「鏡像」效果。</div>
+      <div class="pill">加密</div>
+      <div class="controls">
+        <input id="encFile" type="file" accept="image/*" />
+        <button id="encBtn" disabled>加密並下載圖片</button>
+        <button id="keyBtn" disabled>下載 key.json（用於精準解密裁切）</button>
+      </div>
+      <div class="hint">
+        會自動外擴寬/高到符合條件、補黑邊，然後做座標置換加密。建議同時下載 key.json，解密才能精準移除黑邊。
+      </div>
+      <div class="mono" id="encInfo"></div>
+    </div>
+
+    <div class="card">
+      <div class="pill">解密</div>
+      <div class="controls">
+        <input id="decFile" type="file" accept="image/*" />
+        <input id="keyFile" type="file" accept="application/json" />
+        <button id="decBtn" disabled>解密並下載圖片</button>
+        <label style="display:flex; gap:8px; align-items:center;">
+          <input id="autoCrop" type="checkbox" checked />
+          自動偵測黑邊裁切（無 key 時）
+        </label>
+      </div>
+      <div class="hint">
+        解密需要知道加密後的寬/高（從圖片本身就有），但「移除黑邊」最好靠 key.json 的原圖尺寸。
+      </div>
+      <div class="mono" id="decInfo"></div>
     </div>
   </div>
 
-  <script>
-    const fileInput = document.getElementById("fileInput");
-    const canvas = document.getElementById("canvas");
-    const ctx = canvas.getContext("2d");
-    const downloadBtn = document.getElementById("downloadBtn");
-    const fileNameEl = document.getElementById("fileName");
-    const formatSel = document.getElementById("format");
-    const qualityWrap = document.getElementById("qualityWrap");
-    const qualitySel = document.getElementById("quality");
+  <hr/>
 
-    let lastBaseName = "flipped";
+  <div class="row">
+    <div class="card" style="max-width: 980px;">
+      <div class="pill">預覽</div>
+      <div class="hint">下方顯示最近一次處理後的結果（加密或解密）。</div>
+      <canvas id="canvas"></canvas>
+    </div>
+  </div>
 
-    function showQualityIfNeeded() {
-      const mime = formatSel.value;
-      // JPEG/WEBP 才支援品質參數
-      qualityWrap.style.display = (mime === "image/jpeg" || mime === "image/webp") ? "" : "none";
+<script>
+  const encFile = document.getElementById("encFile");
+  const decFile = document.getElementById("decFile");
+  const keyFile = document.getElementById("keyFile");
+  const encBtn = document.getElementById("encBtn");
+  const keyBtn = document.getElementById("keyBtn");
+  const decBtn = document.getElementById("decBtn");
+  const autoCrop = document.getElementById("autoCrop");
+  const encInfo = document.getElementById("encInfo");
+  const decInfo = document.getElementById("decInfo");
+
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+  let lastKeyObj = null;
+  let lastEncryptedBaseName = "encrypted";
+
+  // ---------- 數學/條件 ----------
+
+  function factorizeSquareFreeCheck(n) {
+    // 回傳 { okSquareFree: boolean, primeFactors: number[] }，僅做小型 trial division
+    const primeFactors = [];
+    let x = n;
+
+    // 2
+    if (x % 2 === 0) {
+      let e = 0;
+      while (x % 2 === 0) { x /= 2; e++; }
+      if (e > 1) return { okSquareFree: false, primeFactors: [2] };
+      primeFactors.push(2);
     }
-    formatSel.addEventListener("change", showQualityIfNeeded);
-    showQualityIfNeeded();
 
-    fileInput.addEventListener("change", async () => {
-      const file = fileInput.files && fileInput.files[0];
-      if (!file) return;
-
-      if (!file.type.startsWith("image/")) {
-        alert("請上傳圖片檔（image/*）。");
-        fileInput.value = "";
-        return;
+    // odd
+    for (let d = 3; d * d <= x; d += 2) {
+      if (x % d === 0) {
+        let e = 0;
+        while (x % d === 0) { x /= d; e++; }
+        if (e > 1) return { okSquareFree: false, primeFactors: [d] };
+        primeFactors.push(d);
       }
+    }
 
-      // 顯示檔名
-      fileNameEl.textContent = `已選擇：${file.name}`;
-      lastBaseName = file.name.replace(/\.[^.]+$/, "") || "flipped";
+    if (x > 1) primeFactors.push(x);
+    return { okSquareFree: true, primeFactors };
+  }
 
+  function isValidDim(n) {
+    // 條件：
+    // 1) 不為平方數的倍數 => square-free
+    // 2) 不為形如 (6n+1) 的質數的倍數 => prime factor p % 6 !== 1
+    const f = factorizeSquareFreeCheck(n);
+    if (!f.okSquareFree) return false;
+    for (const p of f.primeFactors) {
+      if (p % 6 === 1) return false; // 形如 6n+1 的質數
+    }
+    return true;
+  }
+
+  function nextValidDim(orig) {
+    // 為了確保「一定有 padding 區」可裁切，我們從 orig+1 開始找
+    let n = Math.max(2, orig + 1);
+    while (!isValidDim(n)) n++;
+    return n;
+  }
+
+  function buildAxisMaps(modN) {
+    // forward[x] = x^3 mod modN
+    // inverse[y] = x such that forward[x] = y
+    const forward = new Uint32Array(modN);
+    const inverse = new Uint32Array(modN);
+
+    for (let x = 0; x < modN; x++) {
+      // (x^3) mod N，用 BigInt 避免溢位
+      const xb = BigInt(x);
+      const nb = BigInt(modN);
+      const y = Number((xb * xb * xb) % nb);
+      forward[x] = y;
+    }
+    for (let x = 0; x < modN; x++) {
+      inverse[forward[x]] = x;
+    }
+    return { forward, inverse };
+  }
+
+  // ---------- 影像處理 ----------
+
+  function loadImageFromFile(file) {
+    return new Promise((resolve, reject) => {
       const url = URL.createObjectURL(file);
-      try {
-        const img = new Image();
-        img.onload = () => {
-          // 設定畫布大小
-          canvas.width = img.naturalWidth;
-          canvas.height = img.naturalHeight;
-
-          // 清空
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-          // 左右翻轉：x 方向縮放 -1，並把原點移到右側
-          ctx.setTransform(-1, 0, 0, 1, canvas.width, 0);
-          ctx.drawImage(img, 0, 0);
-
-          // 還原 transform，避免後續受影響
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-
-          downloadBtn.disabled = false;
-        };
-
-        img.onerror = () => {
-          alert("圖片載入失敗，請換一個檔案試試。");
-          downloadBtn.disabled = true;
-        };
-
-        img.src = url;
-      } finally {
-        // 釋放 object URL（等圖片 load 完也 OK，這裡保守做法可延後釋放；簡單起見不立即 revoke）
-        // URL.revokeObjectURL(url);
-      }
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("圖片載入失敗")); };
+      img.src = url;
     });
+  }
 
-    downloadBtn.addEventListener("click", () => {
-      if (downloadBtn.disabled) return;
+  function drawToCanvas(img, w, h, fillBlack=true) {
+    canvas.width = w;
+    canvas.height = h;
+    ctx.setTransform(1,0,0,1,0,0);
+    if (fillBlack) {
+      ctx.fillStyle = "black";
+      ctx.fillRect(0,0,w,h);
+    } else {
+      ctx.clearRect(0,0,w,h);
+    }
+    ctx.drawImage(img, 0, 0);
+  }
 
-      const mime = formatSel.value;
-      const quality = Number(qualitySel.value);
+  function encryptImageData(inputImageData, W, H, mapX, mapY) {
+    const src = inputImageData.data;
+    const out = new ImageData(W, H);
+    const dst = out.data;
 
-      canvas.toBlob((blob) => {
-        if (!blob) {
-          alert("產生圖片失敗（toBlob 回傳空）。");
-          return;
+    for (let y = 0; y < H; y++) {
+      const y2 = mapY.forward[y];
+      for (let x = 0; x < W; x++) {
+        const x2 = mapX.forward[x];
+
+        const si = (y * W + x) * 4;
+        const di = (y2 * W + x2) * 4;
+
+        dst[di]     = src[si];
+        dst[di + 1] = src[si + 1];
+        dst[di + 2] = src[si + 2];
+        dst[di + 3] = src[si + 3];
+      }
+    }
+    return out;
+  }
+
+  function decryptImageData(encImageData, W, H, mapX, mapY) {
+    const src = encImageData.data;
+    const out = new ImageData(W, H);
+    const dst = out.data;
+
+    for (let y2 = 0; y2 < H; y2++) {
+      const y = mapY.inverse[y2];
+      for (let x2 = 0; x2 < W; x2++) {
+        const x = mapX.inverse[x2];
+
+        const si = (y2 * W + x2) * 4;
+        const di = (y * W + x) * 4;
+
+        dst[di]     = src[si];
+        dst[di + 1] = src[si + 1];
+        dst[di + 2] = src[si + 2];
+        dst[di + 3] = src[si + 3];
+      }
+    }
+    return out;
+  }
+
+  function isPixelBlack(r,g,b,a) {
+    // padding 我們填的是純黑、不透明；但為了穩定，容許 alpha=0 也當黑
+    if (a === 0) return true;
+    return r === 0 && g === 0 && b === 0;
+  }
+
+  function autoCropByBlackBorder(imageData) {
+    // 只從「右側連續全黑欄」與「底部連續全黑列」往回掃（符合你外擴補黑的方式）
+    const { width: W, height: H, data } = imageData;
+
+    // 找最右邊不是「全黑」的欄
+    let cropW = W;
+    for (let x = W - 1; x >= 0; x--) {
+      let allBlack = true;
+      for (let y = 0; y < H; y++) {
+        const i = (y * W + x) * 4;
+        if (!isPixelBlack(data[i], data[i+1], data[i+2], data[i+3])) {
+          allBlack = false; break;
+        }
+      }
+      if (!allBlack) { cropW = x + 1; break; }
+    }
+
+    // 找最底下不是「全黑」的列（只掃到 cropW 範圍即可）
+    let cropH = H;
+    for (let y = H - 1; y >= 0; y--) {
+      let allBlack = true;
+      for (let x = 0; x < cropW; x++) {
+        const i = (y * W + x) * 4;
+        if (!isPixelBlack(data[i], data[i+1], data[i+2], data[i+3])) {
+          allBlack = false; break;
+        }
+      }
+      if (!allBlack) { cropH = y + 1; break; }
+    }
+
+    cropW = Math.max(1, cropW);
+    cropH = Math.max(1, cropH);
+
+    // 產生裁切後 imageData
+    const out = new ImageData(cropW, cropH);
+    for (let y = 0; y < cropH; y++) {
+      const srcRow = data.subarray((y * W) * 4, (y * W + cropW) * 4);
+      out.data.set(srcRow, (y * cropW) * 4);
+    }
+    return { cropped: out, cropW, cropH };
+  }
+
+  function downloadBlob(blob, filename) {
+    const a = document.createElement("a");
+    const url = URL.createObjectURL(blob);
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function downloadCanvasAsPNG(filename) {
+    canvas.toBlob((blob) => {
+      if (!blob) return alert("輸出失敗（toBlob 為空）");
+      downloadBlob(blob, filename);
+    }, "image/png");
+  }
+
+  function downloadJSON(obj, filename) {
+    const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
+    downloadBlob(blob, filename);
+  }
+
+  // ---------- UI / 流程 ----------
+
+  encFile.addEventListener("change", async () => {
+    encInfo.textContent = "";
+    lastKeyObj = null;
+    keyBtn.disabled = true;
+    encBtn.disabled = true;
+
+    const file = encFile.files && encFile.files[0];
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      alert("請上傳圖片檔（image/*）");
+      encFile.value = "";
+      return;
+    }
+
+    const baseName = file.name.replace(/\.[^.]+$/, "") || "image";
+    lastEncryptedBaseName = baseName;
+
+    try {
+      const img = await loadImageFromFile(file);
+      const origW = img.naturalWidth;
+      const origH = img.naturalHeight;
+
+      const W = nextValidDim(origW);
+      const H = nextValidDim(origH);
+
+      // 先畫入外擴 + 黑邊
+      drawToCanvas(img, W, H, true);
+      const padded = ctx.getImageData(0, 0, W, H);
+
+      // 建 axis map
+      const mapX = buildAxisMaps(W);
+      const mapY = buildAxisMaps(H);
+
+      // 加密
+      const enc = encryptImageData(padded, W, H, mapX, mapY);
+
+      // 顯示在 canvas
+      canvas.width = W;
+      canvas.height = H;
+      ctx.putImageData(enc, 0, 0);
+
+      // 記錄 key（給解密精準裁切用）
+      lastKeyObj = {
+        version: 1,
+        note: "用於精準解密裁切（原始寬高）。加密後圖片本身含 W/H；key 只補 origW/origH。",
+        origWidth: origW,
+        origHeight: origH,
+        paddedWidth: W,
+        paddedHeight: H
+      };
+
+      encInfo.textContent =
+`原圖尺寸: ${origW} x ${origH}
+外擴後尺寸: ${W} x ${H}
+條件: square-free 且不含 (6n+1) 型質數因子
+加密: x' = x^3 mod W,  y' = y^3 mod H`;
+
+      encBtn.disabled = false;
+      keyBtn.disabled = false;
+    } catch (e) {
+      alert(e?.message || "處理失敗");
+    }
+  });
+
+  encBtn.addEventListener("click", () => {
+    if (encBtn.disabled) return;
+    downloadCanvasAsPNG(`${lastEncryptedBaseName}-encrypted.png`);
+  });
+
+  keyBtn.addEventListener("click", () => {
+    if (!lastKeyObj) return;
+    downloadJSON(lastKeyObj, `${lastEncryptedBaseName}-key.json`);
+  });
+
+  async function readJSONFile(file) {
+    const text = await file.text();
+    return JSON.parse(text);
+  }
+
+  function canvasFromImageData(imageData) {
+    canvas.width = imageData.width;
+    canvas.height = imageData.height;
+    ctx.putImageData(imageData, 0, 0);
+  }
+
+  function enableDecButtonIfReady() {
+    const hasEnc = decFile.files && decFile.files[0];
+    decBtn.disabled = !hasEnc;
+  }
+
+  decFile.addEventListener("change", enableDecButtonIfReady);
+  keyFile.addEventListener("change", enableDecButtonIfReady);
+
+  decBtn.addEventListener("click", async () => {
+    decInfo.textContent = "";
+
+    const imgFile = decFile.files && decFile.files[0];
+    if (!imgFile) return;
+
+    try {
+      const img = await loadImageFromFile(imgFile);
+      const W = img.naturalWidth;
+      const H = img.naturalHeight;
+
+      // 讀入加密圖
+      drawToCanvas(img, W, H, false);
+      const encData = ctx.getImageData(0, 0, W, H);
+
+      // 建 axis map
+      const mapX = buildAxisMaps(W);
+      const mapY = buildAxisMaps(H);
+
+      // 解密回 padded
+      const decPadded = decryptImageData(encData, W, H, mapX, mapY);
+
+      // 若有 key.json：精準裁切到 origW/origH
+      let finalData = decPadded;
+      let cropNote = "未裁切";
+
+      const kf = keyFile.files && keyFile.files[0];
+      if (kf) {
+        const key = await readJSONFile(kf);
+        const ow = Number(key.origWidth);
+        const oh = Number(key.origHeight);
+
+        if (!Number.isFinite(ow) || !Number.isFinite(oh) || ow <= 0 || oh <= 0 || ow > W || oh > H) {
+          throw new Error("key.json 內容不正確或尺寸不匹配");
         }
 
-        const ext = mime === "image/png" ? "png" :
-                    mime === "image/jpeg" ? "jpg" :
-                    mime === "image/webp" ? "webp" : "png";
+        const cropped = new ImageData(ow, oh);
+        for (let y = 0; y < oh; y++) {
+          const row = decPadded.data.subarray((y * W) * 4, (y * W + ow) * 4);
+          cropped.data.set(row, (y * ow) * 4);
+        }
+        finalData = cropped;
+        cropNote = `使用 key 精準裁切：${ow} x ${oh}`;
+      } else if (autoCrop.checked) {
+        const { cropped, cropW, cropH } = autoCropByBlackBorder(decPadded);
+        finalData = cropped;
+        cropNote = `自動偵測裁切：${cropW} x ${cropH}（若原圖右/下剛好全黑，可能裁過頭）`;
+      }
 
-        const a = document.createElement("a");
-        const outUrl = URL.createObjectURL(blob);
-        a.href = outUrl;
-        a.download = `${lastBaseName}-flipped.${ext}`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+      // 顯示
+      canvasFromImageData(finalData);
 
-        // 釋放下載用 URL
-        URL.revokeObjectURL(outUrl);
-      }, mime, (mime === "image/jpeg" || mime === "image/webp") ? quality : undefined);
-    });
-  </script>
+      decInfo.textContent =
+`加密圖尺寸: ${W} x ${H}
+解密: 使用 inverse table 還原座標
+裁切: ${cropNote}`;
+
+      // 下載
+      canvas.toBlob((blob) => {
+        if (!blob) return alert("輸出失敗（toBlob 為空）");
+        const baseName = imgFile.name.replace(/\.[^.]+$/, "") || "image";
+        downloadBlob(blob, `${baseName}-decrypted.png`);
+      }, "image/png");
+
+    } catch (e) {
+      alert(e?.message || "解密失敗");
+    }
+  });
+</script>
 </body>
 </html>
