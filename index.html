@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>圖片左右翻轉 & 下載</title>
+  <style>
+    body { font-family: system-ui, -apple-system, "Noto Sans TC", sans-serif; margin: 24px; line-height: 1.4; }
+    .row { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 16px; max-width: 520px; }
+    canvas { max-width: 100%; border-radius: 8px; border: 1px solid #eee; }
+    button, input[type="file"], select { font-size: 16px; }
+    button { padding: 10px 14px; border-radius: 10px; border: 1px solid #ccc; background: #fff; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+    .hint { color: #666; font-size: 14px; margin-top: 8px; }
+    .name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: #444; }
+  </style>
+</head>
+<body>
+  <h1>圖片左右翻轉（鏡像）並下載</h1>
+
+  <div class="card">
+    <div class="controls">
+      <input id="fileInput" type="file" accept="image/*" />
+      <label>
+        下載格式：
+        <select id="format">
+          <option value="image/png" selected>PNG</option>
+          <option value="image/jpeg">JPG</option>
+          <option value="image/webp">WEBP</option>
+        </select>
+      </label>
+      <label id="qualityWrap" style="display:none;">
+        品質(0.1~1)：
+        <select id="quality">
+          <option value="0.9" selected>0.9</option>
+          <option value="0.8">0.8</option>
+          <option value="0.7">0.7</option>
+          <option value="0.6">0.6</option>
+        </select>
+      </label>
+      <button id="downloadBtn" disabled>下載翻轉後圖片</button>
+    </div>
+
+    <div class="hint">
+      上傳後會自動左右翻轉並顯示在下方。<br/>
+      <span class="name" id="fileName"></span>
+    </div>
+  </div>
+
+  <div class="row" style="margin-top: 18px;">
+    <div class="card">
+      <h2 style="margin-top:0;">翻轉後預覽</h2>
+      <canvas id="canvas"></canvas>
+      <div class="hint">提示：左右翻轉就是「鏡像」效果。</div>
+    </div>
+  </div>
+
+  <script>
+    const fileInput = document.getElementById("fileInput");
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+    const downloadBtn = document.getElementById("downloadBtn");
+    const fileNameEl = document.getElementById("fileName");
+    const formatSel = document.getElementById("format");
+    const qualityWrap = document.getElementById("qualityWrap");
+    const qualitySel = document.getElementById("quality");
+
+    let lastBaseName = "flipped";
+
+    function showQualityIfNeeded() {
+      const mime = formatSel.value;
+      // JPEG/WEBP 才支援品質參數
+      qualityWrap.style.display = (mime === "image/jpeg" || mime === "image/webp") ? "" : "none";
+    }
+    formatSel.addEventListener("change", showQualityIfNeeded);
+    showQualityIfNeeded();
+
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+
+      if (!file.type.startsWith("image/")) {
+        alert("請上傳圖片檔（image/*）。");
+        fileInput.value = "";
+        return;
+      }
+
+      // 顯示檔名
+      fileNameEl.textContent = `已選擇：${file.name}`;
+      lastBaseName = file.name.replace(/\.[^.]+$/, "") || "flipped";
+
+      const url = URL.createObjectURL(file);
+      try {
+        const img = new Image();
+        img.onload = () => {
+          // 設定畫布大小
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+
+          // 清空
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+          // 左右翻轉：x 方向縮放 -1，並把原點移到右側
+          ctx.setTransform(-1, 0, 0, 1, canvas.width, 0);
+          ctx.drawImage(img, 0, 0);
+
+          // 還原 transform，避免後續受影響
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+          downloadBtn.disabled = false;
+        };
+
+        img.onerror = () => {
+          alert("圖片載入失敗，請換一個檔案試試。");
+          downloadBtn.disabled = true;
+        };
+
+        img.src = url;
+      } finally {
+        // 釋放 object URL（等圖片 load 完也 OK，這裡保守做法可延後釋放；簡單起見不立即 revoke）
+        // URL.revokeObjectURL(url);
+      }
+    });
+
+    downloadBtn.addEventListener("click", () => {
+      if (downloadBtn.disabled) return;
+
+      const mime = formatSel.value;
+      const quality = Number(qualitySel.value);
+
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          alert("產生圖片失敗（toBlob 回傳空）。");
+          return;
+        }
+
+        const ext = mime === "image/png" ? "png" :
+                    mime === "image/jpeg" ? "jpg" :
+                    mime === "image/webp" ? "webp" : "png";
+
+        const a = document.createElement("a");
+        const outUrl = URL.createObjectURL(blob);
+        a.href = outUrl;
+        a.download = `${lastBaseName}-flipped.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+
+        // 釋放下載用 URL
+        URL.revokeObjectURL(outUrl);
+      }, mime, (mime === "image/jpeg" || mime === "image/webp") ? quality : undefined);
+    });
+  </script>
+</body>
+</html>
